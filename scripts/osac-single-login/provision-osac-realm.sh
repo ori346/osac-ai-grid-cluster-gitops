@@ -359,19 +359,29 @@ if [[ $verify_only -eq 0 ]]; then
     ooc get bundle ca-bundle >/dev/null 2>&1 \
       || die "Bundle ca-bundle not found: no trust-manager extension point for the Keycloak truststore (docs/osac-single-login/README.md)"
     ca_secret=${OSAC_GRID_CA_SECRET:-grid-keycloak-ca}
-    live_chain=$(ooc get secret "$ca_secret" -n "$ns" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d || true)
+    # trust-manager only reads selector sources from its trust namespace
+    # (--trust-namespace flag; defaults to cert-manager), not from the
+    # namespace of the ConfigMap it targets.
+    trust_ns=$(ooc get deploy -A -o json 2>/dev/null | jq -r '
+      .items[] | select(.metadata.name == "trust-manager")
+      | .spec.template.spec.containers[].args[]? | select(startswith("--trust-namespace="))
+      | sub("^--trust-namespace="; "")' | head -1)
+    [[ -z $trust_ns ]] && trust_ns=$(ooc get bundle ca-bundle -o jsonpath='{.metadata.namespace}' 2>/dev/null)
+    [[ -z $trust_ns ]] && trust_ns=cert-manager
+    live_chain=$(ooc get secret "$ca_secret" -n "$trust_ns" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d || true)
     if [[ -n $live_chain ]] && diff <(printf '%s\n' "$live_chain") "$work/grid-chain.pem" >/dev/null 2>&1; then
       log "trust: Secret $ca_secret already carries the grid serving chain"
     else
       if [[ $dry_run -eq 1 ]]; then
-        plan+=("store the grid serving chain in Secret $ca_secret (label osac.openshift.io/ca-bundle=additional) and restart $deploy_name")
+        plan+=("store the grid serving chain in Secret $ca_secret in $trust_ns (label osac.openshift.io/ca-bundle=additional) and restart $deploy_name")
       else
-        CA=$(cat "$work/grid-chain.pem") NS=$ns NAME=$ca_secret jq -n \
+        CA=$(cat "$work/grid-chain.pem") NS=$trust_ns NAME=$ca_secret jq -n \
           '{apiVersion: "v1", kind: "Secret", type: "Opaque",
             metadata: {name: env.NAME, namespace: env.NS,
                        labels: {"osac.openshift.io/ca-bundle": "additional"}},
             data: {"ca.crt": env.CA | @base64}}' | ooc apply -f - >/dev/null
         log "trust: stored the grid serving chain in $ca_secret; waiting for trust-manager to sync ca-bundle"
+        synced=0
         for _ in $(seq 1 60); do
           ooc get cm ca-bundle -n "$ns" -o jsonpath='{.data.bundle\.pem}' >"$work/bundle-live.pem" 2>/dev/null || true
           if python3 - "$work/bundle-live.pem" "$work/grid-chain.pem" <<'PY'
@@ -382,9 +392,10 @@ chain = open(sys.argv[2]).read()
 certs = [c for c in chain.split("-----END CERTIFICATE-----") if "BEGIN CERTIFICATE" in c]
 sys.exit(0 if any(cert in bundle for cert in certs) else 1)
 PY
-          then break; fi
+          then synced=1; break; fi
           sleep 5
         done
+        [[ $synced -eq 1 ]] || die "trust-manager did not merge $ca_secret into cm/ca-bundle within 300s"
         ooc rollout restart "deploy/$deploy_name" -n "$ns" >/dev/null
         log "trust: restarting $deploy_name for the new truststore"
         ooc rollout status "deploy/$deploy_name" -n "$ns" --timeout=300s >/dev/null
