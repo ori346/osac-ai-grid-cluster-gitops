@@ -174,10 +174,15 @@ admin_login() {
       "https://$kchost/realms/master/protocol/openid-connect/token" | jq -r .access_token
   )
   [[ -n $admin_token && $admin_token != null ]] || die "Keycloak admin login failed"
+  # The Authorization header reaches curl through a file, never argv. A real
+  # file: a process substitution breaks --data-binary @- (the body arrives
+  # empty and Keycloak answers 500 with a null GroupRepresentation).
+  printf 'Authorization: Bearer %s\n' "$admin_token" >"$work/admin.hdr"
+  chmod 600 "$work/admin.hdr"
 }
 admin_login
 api() {
-  curl -sS --cacert "$target_ca" -H @<(printf 'Authorization: Bearer %s\n' "$admin_token") "$@"
+  curl -sS --cacert "$target_ca" -H @"$work/admin.hdr" "$@"
 }
 admin_base="https://$kchost/admin/realms/$realm"
 client_id_of() { api "$admin_base/clients?clientId=$1" | jq -r 'if type == "array" then .[0].id // empty else empty end'; }
@@ -499,7 +504,9 @@ PY
   )
   unset grid_admin_pass
   [[ -n $grid_token && $grid_token != null ]] || die "grid Keycloak admin login failed"
-  gapi() { curl -sS --cacert "$grid_ca" -H @<(printf 'Authorization: Bearer %s\n' "$grid_token") "$@"; }
+  printf 'Authorization: Bearer %s\n' "$grid_token" >"$work/grid.hdr"
+  chmod 600 "$work/grid.hdr"
+  gapi() { curl -sS --cacert "$grid_ca" -H @"$work/grid.hdr" "$@"; }
   for tenant in grid-tenant-1-idp grid-tenant-2-idp; do
     endpoint="$issuer/broker/$tenant/endpoint"
     grid_admin_base="$grid_base/admin/realms/$tenant"
@@ -551,7 +558,9 @@ for alias in grid-tenant-1-idp grid-tenant-2-idp; do
   if [[ $got_issuer == "$grid_base/realms/$alias" ]]; then report_ok "broker $alias -> $got_issuer"; else note_failure "broker $alias issuer: got [$got_issuer]"; fi
 done
 expected_redirects=$(jq -r '.clients[] | select(.clientId == "openshift-oauth-osac") | .redirectUris | sort | join(",")' "$work/desired.json")
-live_redirects=$(api "$admin_base/clients?clientId=openshift-oauth-osac" | jq -r 'if type == "array" then .[0].id else empty end' | xargs -I{} api "$admin_base/clients/{}/" | jq -r 'if type == "object" then .redirectUris | sort | join(",") else "" end')
+oo_id=$(client_id_of openshift-oauth-osac)
+live_redirects=""
+[[ -n $oo_id ]] && live_redirects=$(api "$admin_base/clients/$oo_id" | jq -r 'if type == "object" then .redirectUris | sort | join(",") else "" end')
 if [[ $live_redirects == "$expected_redirects" ]]; then report_ok "openshift-oauth-osac redirect URIs"; else note_failure "openshift-oauth-osac redirect URIs: got [$live_redirects]"; fi
 
 log "verify: broker redirect probes"
