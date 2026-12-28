@@ -268,6 +268,56 @@ OSAC_PROXY_REDIRECTS="https://ai-grid-provider-console-ai-grid.apps.example.com/
   ./scripts/osac-single-login/hub-federation.sh
 ```
 
+### Provisioning the realm (OSAC-9640)
+
+The production flow above consumes a realm that already holds the AI Grid
+federation surface: the `openshift-oauth-osac`, `maas-osac` and `maas-api`
+clients, the `ai-grid-provider-admins` group, and the `grid-tenant-*-idp`
+brokers. A stock OSAC installer realm has none of it.
+`scripts/osac-single-login/osac-realm-federation.json` is that surface as
+declarative state, and `provision-osac-realm.sh` applies it to the OSAC
+Keycloak through the Admin API:
+
+```bash
+export GRID_KUBECONFIG=/path/to/grid-hub.kubeconfig   # the AI Grid hub
+export OSAC_KUBECONFIG=/path/to/osac-cluster.kubeconfig
+
+./scripts/osac-single-login/provision-osac-realm.sh --dry-run   # planned changes
+./scripts/osac-single-login/provision-osac-realm.sh            # apply
+./scripts/osac-single-login/provision-osac-realm.sh --smoke-login alice
+```
+
+What it does, idempotently and rerunning safely:
+
+- Creates or updates only the three clients, the group and the two brokers
+  (with their mappers). Realm settings, `osac-ui` and every other OSAC-owned
+  object are untouched. An existing client keeps its live secret; a created
+  one gets a generated secret, stored in Secret `ai-grid-osac-federation`
+  in the Keycloak namespace for the hub federation hand-off.
+- Redirect URIs are derived live from the grid, like the
+  `keycloak-redirect-uris` CronJob: hub plus every `ai-grid/enabled=true`
+  ManagedCluster for `openshift-oauth-osac`; the ingress/combined clusters'
+  MaaS portals plus the smoke-test localhost callback for `maas-osac`.
+- Secures the broker TLS path: the OSAC Keycloak's `KC_TRUSTSTORE_PATHS`
+  bundle (ConfigMap `ca-bundle`, the OSAC installer's pattern) gains the
+  grid Keycloak's serving chain, so the broker token/userinfo/JWKS calls
+  are certificate-verified. The deployment restarts once for the new
+  truststore; persist the added CA in the `osac-infra` release values
+  before the next `helm upgrade`, or the upgrade reverts it (same drift
+  risk as the `ui.plugins` entry).
+- Adds the target realm's broker endpoints to the grid tenant realms'
+  `saas-broker` redirect allow-list: without them brokered login fails
+  with `invalid_redirect_uri`.
+- `--verify-only` re-checks realm contents and the per-broker authorize
+  redirects; `--smoke-login alice|bob` completes a brokered login and
+  asserts the MaaS claim contract (`aud` contains `maas-api`, `azp`,
+  `token_use`, top-level `org_id`, `groups`).
+
+`--render-only` prints the rendered desired state with secrets redacted.
+When the target is the grid's own stand-in Keycloak instead of the OSAC
+cluster, the same script adds the missing tenant-2 broker (set
+`OSAC_KUBECONFIG` to the grid hub and `OSAC_KEYCLOAK_NS=maas-db`).
+
 ### Hand hub OAuth secret to the BFF
 
 ```bash
