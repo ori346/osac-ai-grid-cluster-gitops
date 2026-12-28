@@ -197,6 +197,10 @@ else
   goc get secret router-ca -n openshift-ingress-operator -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d >>"$grid_ca" 2>/dev/null || true
 fi
 
+grep -q -- '-----BEGIN CERTIFICATE-----' "$grid_ca" \
+  || die "could not derive the grid Keycloak serving chain; set GRID_CA_FILE to a PEM that verifies $grid_base"
+curl -sS --cacert "$grid_ca" -o /dev/null "$grid_base/realms/grid-tenant-1-idp/.well-known/openid-configuration" \
+  || die "grid realm discovery failed with the derived CA; set GRID_CA_FILE to a PEM that verifies $grid_base"
 broker_secret_1=$(goc get secret keycloak-secrets -n "$grid_ns" -o jsonpath='{.data.GRID_TENANT_1_BROKER_CLIENT_SECRET}' | base64 -d)
 broker_secret_2=$(goc get secret keycloak-secrets -n "$grid_ns" -o jsonpath='{.data.GRID_TENANT_2_BROKER_CLIENT_SECRET}' | base64 -d)
 [[ -n $broker_secret_1 && -n $broker_secret_2 ]] || die "GRID_TENANT_[12]_BROKER_CLIENT_SECRET missing in $grid_ns/keycloak-secrets"
@@ -507,9 +511,10 @@ PY
     else
       plan+=("add $endpoint to saas-broker in $tenant")
       if [[ $dry_run -eq 0 ]]; then
-        REDIRECTS=$(printf '%s\n%s' "$redirects" "$endpoint") gapi "$grid_admin_base/clients/$bid" \
-          | jq --arg r "$REDIRECTS" '.redirectUris = ($r | split("\n"))' \
-          | gapi -X PUT -H 'Content-Type: application/json' --data-binary @- "$grid_admin_base/clients/$bid" >/dev/null \
+        gapi "$grid_admin_base/clients/$bid" >"$work/broker-rep.json"
+        REDIRECTS=$(printf '%s\n%s' "$redirects" "$endpoint")
+        jq --arg r "$REDIRECTS" '.redirectUris = ($r | split("\n"))' "$work/broker-rep.json" >"$work/broker-rep-new.json"
+        gapi -X PUT -H 'Content-Type: application/json' --data-binary @"$work/broker-rep-new.json" "$grid_admin_base/clients/$bid" >/dev/null \
           || die "updating saas-broker redirects in $tenant failed"
       fi
     fi
