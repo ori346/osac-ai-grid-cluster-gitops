@@ -129,6 +129,7 @@ ooc() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
+plan=()
 
 # ---------------------------------------------------------------- target cluster
 log "target: reading the OSAC Keycloak route"
@@ -155,7 +156,8 @@ log "target: realm discovery OK at $issuer"
 
 # Keycloak admin credentials, never echoed: the password reaches curl through a pipe.
 admin_secret=$admin_secret_default
-admin_user=$(ooc get secret "$admin_secret" -n "$ns" -o jsonpath='{.data.username}' 2>/dev/null | base64 -d || true)
+admin_user=$(ooc get secret "$admin_secret" -n "$ns" -o jsonpath='{.data.admin-username}' 2>/dev/null | base64 -d || true)
+[[ -n $admin_user ]] || admin_user=$(ooc get secret "$admin_secret" -n "$ns" -o jsonpath='{.data.username}' 2>/dev/null | base64 -d || true)
 admin_pass=$(ooc get secret "$admin_secret" -n "$ns" -o jsonpath='{.data.admin-password}' 2>/dev/null | base64 -d || true)
 if [[ -z $admin_user || -z $admin_pass ]]; then
   admin_secret=keycloak-secrets
@@ -178,7 +180,7 @@ api() {
   curl -sS --cacert "$target_ca" -H @<(printf 'Authorization: Bearer %s\n' "$admin_token") "$@"
 }
 admin_base="https://$kchost/admin/realms/$realm"
-client_id_of() { api "$admin_base/clients?clientId=$1" | jq -r '.[0].id // empty'; }
+client_id_of() { api "$admin_base/clients?clientId=$1" | jq -r 'if type == "array" then .[0].id // empty else empty end'; }
 
 # ------------------------------------------------------------------ grid cluster
 log "grid: reading the AI Grid Keycloak route, broker secrets and spoke callbacks"
@@ -206,12 +208,15 @@ oauth_redirects="https://$oauth_host/oauth2callback/osac"
 maas_redirects=$smoke_redirect
 maas_origins=""
 goc get managedclusters -l ai-grid/enabled=true -o json >"$work/clusters.json"
+add_line() {
+  if grep -qxF "$2" <<<"$1"; then printf '%s' "$1"; else printf '%s\n%s' "$1" "$2"; fi
+}
 while IFS=$'\t' read -r role apps_domain; do
   [[ -n $apps_domain ]] || continue
-  oauth_redirects+=$'\n'"https://oauth-openshift.apps.$apps_domain/oauth2callback/osac"
+  oauth_redirects=$(add_line "$oauth_redirects" "https://oauth-openshift.apps.$apps_domain/oauth2callback/osac")
   if [[ $role == ingress || $role == combined ]]; then
-    maas_redirects+=$'\n'"https://maas.apps.$apps_domain/oauth2/callback"
-    maas_origins+=$'\n'"https://maas.apps.$apps_domain"
+    maas_redirects=$(add_line "$maas_redirects" "https://maas.apps.$apps_domain/oauth2/callback")
+    maas_origins=$(add_line "$maas_origins" "https://maas.apps.$apps_domain")
   fi
 done < <(jq -r '.items[] | [.metadata.labels["ai-grid/role"] // "",
   (.status.clusterClaims[]? | select(.name == "consoleurl.cluster.open-cluster-management.io").value
@@ -262,19 +267,32 @@ import json, os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
 desired = json.load(open(src))
 LIST_SUFFIXES = ("_URIS", "_ORIGINS")
+# Only these placeholders are rendered (render-realm.sh's allowlist pattern);
+# Keycloak literals such as the ${UUID} username template pass through.
+NAMES = (
+    "OPENSHIFT_OAUTH_REDIRECT_URIS", "MAAS_PORTAL_REDIRECT_URIS", "MAAS_PORTAL_WEB_ORIGINS",
+    "GRID_KEYCLOAK_BASE_URL", "GRID_TENANT_1_BROKER_CLIENT_SECRET",
+    "GRID_TENANT_2_BROKER_CLIENT_SECRET", "OSAC_HUB_OAUTH_SECRET", "MAAS_OSAC_CLIENT_SECRET",
+)
 
 def resolve(node):
     if isinstance(node, dict):
         return {k: resolve(v) for k, v in node.items()}
     if isinstance(node, list):
-        return [item for entry in node for item in resolve(entry)]
+        out = []
+        for entry in node:
+            value = resolve(entry)
+            out.extend(value) if isinstance(value, list) else out.append(value)
+        return out
     if isinstance(node, str):
         whole = re.fullmatch(r"\$\{([A-Z0-9_]+)\}", node)
-        if whole:
+        if whole and whole.group(1) in NAMES:
             name = whole.group(1)
             value = os.environ[name]
             return value.splitlines() if name.endswith(LIST_SUFFIXES) else value
-        return re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m.group(1)], node)
+        for name in NAMES:
+            node = node.replace("${" + name + "}", os.environ[name])
+        return node
     return node
 
 json.dump(resolve(desired), open(dst, "w"), indent=1)
@@ -312,7 +330,7 @@ PY
 # When the deployment sets KC_TRUSTSTORE_PATHS we append the grid serving chain
 # to that bundle; without a configured truststore outbound HTTPS is not
 # verified and the operator must wire one first.
-if [[ $verify_only -eq 0 && $dry_run -eq 0 ]]; then
+if [[ $verify_only -eq 0 ]]; then
   trust_paths=$(ooc get deploy "$deploy_name" -n "$ns" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="KC_TRUSTSTORE_PATHS")].value}' 2>/dev/null || true)
   if [[ -z $trust_paths ]]; then
     log "WARNING: $deploy_name sets no KC_TRUSTSTORE_PATHS; broker TLS calls are not certificate-verified. Configure a truststore (docs/osac-single-login/README.md)."
@@ -333,6 +351,9 @@ PY
     then
       log "trust: grid serving chain already present in ca-bundle"
     else
+      if [[ $dry_run -eq 1 ]]; then
+        plan+=("append the grid serving chain to ConfigMap ca-bundle and restart $deploy_name")
+      else
       cat "$work/bundle.pem" "$work/grid-chain.pem" >"$work/bundle-new.pem"
       BUNDLE=$(cat "$work/bundle-new.pem") NS=$ns jq -n \
         '{apiVersion: "v1", kind: "ConfigMap",
@@ -352,6 +373,7 @@ PY
       [[ -n $admin_pass ]] || die "cannot re-login after rollout: admin secret changed"
       admin_login
       log "trust: realm healthy with the grid CA trusted"
+      fi
     fi
   fi
 fi
@@ -371,7 +393,6 @@ PY
 }
 idp_count=$(split_rep)
 
-plan=()
 if [[ $verify_only -eq 0 ]]; then
   for i in 0 1 2; do
     cid=$(jq -r .clientId "$work/client-$i.json")
@@ -403,7 +424,7 @@ if [[ $verify_only -eq 0 ]]; then
 
   # Group: created when missing; membership is operational.
   for gname in $(jq -r '.groups[].name' "$work/desired.json"); do
-    found=$(api "$admin_base/groups?search=$gname" | jq -r --arg n "$gname" '[.[] | select(.name == $n)] | length')
+    found=$(api "$admin_base/groups?search=$gname" | jq -r --arg n "$gname" 'if type == "array" then [.[] | select(.name == $n)] | length else 0 end')
     if [[ $found -ge 1 ]]; then
       plan+=("group $gname present")
     else
@@ -418,7 +439,7 @@ if [[ $verify_only -eq 0 ]]; then
   # Brokers: created or updated in place; their mappers reconciled by name.
   for i in $(seq 0 $((idp_count - 1))); do
     alias=$(jq -r .alias "$work/idp-$i.json")
-    existing=$(api "$admin_base/identity-provider/instances/$alias" 2>/dev/null | jq -r '.alias // empty')
+    existing=$(api "$admin_base/identity-provider/instances/$alias" 2>/dev/null | jq -r 'if type == "object" then .alias // empty else empty end')
     if [[ -z $existing ]]; then
       plan+=("create broker $alias")
       [[ $dry_run -eq 0 ]] && { api -X POST -H 'Content-Type: application/json' --data-binary @"$work/idp-$i.json" "$admin_base/identity-provider/instances" || die "creating broker $alias failed"; }
@@ -435,7 +456,7 @@ json.dump(mappers, open(sys.argv[2], "w"))
 PY
     while IFS= read -r mapper; do
       mname=$(jq -r .name <<<"$mapper")
-      mid=$(api "$admin_base/identity-provider/instances/$alias/mappers" | jq -r --arg n "$mname" '[.[] | select(.name == $n)] | .[0].id // empty')
+      mid=$(api "$admin_base/identity-provider/instances/$alias/mappers" | jq -r --arg n "$mname" 'if type == "array" then [.[] | select(.name == $n)] | .[0].id // empty else empty end')
       if [[ -n $mid ]]; then
         plan+=("mapper $mname on $alias present")
       else
@@ -461,9 +482,9 @@ PY
   for tenant in grid-tenant-1-idp grid-tenant-2-idp; do
     endpoint="$issuer/broker/$tenant/endpoint"
     grid_admin_base="$grid_base/admin/realms/$tenant"
-    bid=$(gapi "$grid_admin_base/clients?clientId=saas-broker" | jq -r '.[0].id // empty')
+    bid=$(gapi "$grid_admin_base/clients?clientId=saas-broker" | jq -r 'if type == "array" then .[0].id // empty else empty end')
     [[ -n $bid ]] || die "saas-broker client missing in grid realm $tenant"
-    redirects=$(gapi "$grid_admin_base/clients/$bid" | jq -r '.redirectUris[]')
+    redirects=$(gapi "$grid_admin_base/clients/$bid" | jq -r 'if type == "object" then .redirectUris[] else empty end')
     if grep -qxF "$endpoint" <<<"$redirects"; then
       plan+=("saas-broker in $tenant already trusts $endpoint")
     else
@@ -493,22 +514,22 @@ done
 for pair in 'maas-osac:token_use groups org_id MaaS audience' 'openshift-oauth-osac:groups'; do
   cid=${pair%%:*}; expect=${pair#*:}
   cid_uuid=$(client_id_of "$cid")
-  got=$(api "$admin_base/clients/$cid_uuid/protocol-mappers/models" | jq -r '[.[].name] | join(",")')
+  got=$(api "$admin_base/clients/$cid_uuid/protocol-mappers/models" | jq -r 'if type == "array" then [.[].name] | join(",") else "" end')
   all_present=1
   for m in $expect; do [[ $got == *$m* ]] || all_present=0; done
   if [[ $all_present -eq 1 ]]; then report_ok "mappers on $cid ($expect)"; else note_failure "mappers on $cid: got [$got]"; fi
 done
-if [[ $(api "$admin_base/groups?search=ai-grid-provider-admins" | jq -r '[.[] | select(.name == "ai-grid-provider-admins")] | length') -ge 1 ]]; then
+if [[ $(api "$admin_base/groups?search=ai-grid-provider-admins" | jq -r 'if type == "array" then [.[] | select(.name == "ai-grid-provider-admins")] | length else 0 end') -ge 1 ]]; then
   report_ok "group ai-grid-provider-admins"
 else
   note_failure "group ai-grid-provider-admins missing"
 fi
 for alias in grid-tenant-1-idp grid-tenant-2-idp; do
-  got_issuer=$(api "$admin_base/identity-provider/instances/$alias" | jq -r '.config.issuer // empty')
+  got_issuer=$(api "$admin_base/identity-provider/instances/$alias" | jq -r 'if type == "object" then .config.issuer // empty else empty end')
   if [[ $got_issuer == "$grid_base/realms/$alias" ]]; then report_ok "broker $alias -> $got_issuer"; else note_failure "broker $alias issuer: got [$got_issuer]"; fi
 done
 expected_redirects=$(jq -r '.clients[] | select(.clientId == "openshift-oauth-osac") | .redirectUris | sort | join(",")' "$work/desired.json")
-live_redirects=$(api "$admin_base/clients?clientId=openshift-oauth-osac" | jq -r '.[0].id' | xargs -I{} api "$admin_base/clients/{}/" | jq -r '.redirectUris | sort | join(",")')
+live_redirects=$(api "$admin_base/clients?clientId=openshift-oauth-osac" | jq -r 'if type == "array" then .[0].id else empty end' | xargs -I{} api "$admin_base/clients/{}/" | jq -r 'if type == "object" then .redirectUris | sort | join(",") else "" end')
 if [[ $live_redirects == "$expected_redirects" ]]; then report_ok "openshift-oauth-osac redirect URIs"; else note_failure "openshift-oauth-osac redirect URIs: got [$live_redirects]"; fi
 
 log "verify: broker redirect probes"
@@ -534,7 +555,7 @@ if [[ -n $smoke_user ]]; then
   [[ -n $smoke_pw ]] || die "$pass_key missing in $grid_ns/keycloak-secrets"
   maas_secret=$(ooc get secret "$fed_secret" -n "$ns" -o jsonpath='{.data.maas-client-secret}' 2>/dev/null | base64 -d || true)
   if [[ -z $maas_secret ]]; then
-    maas_secret=$(api "$admin_base/clients/$(client_id_of maas-osac)/client-secret" | jq -r '.value // empty')
+    maas_secret=$(api "$admin_base/clients/$(client_id_of maas-osac)/client-secret" | jq -r 'if type == "object" then .value // empty else empty end')
   fi
   [[ -n $maas_secret ]] || die "cannot read the maas-osac client secret for the token exchange"
   jar=$work/jar; touch "$jar"
