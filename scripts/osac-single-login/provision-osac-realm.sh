@@ -567,11 +567,21 @@ log "verify: broker redirect probes"
 first_redirect=$(jq -r '.clients[] | select(.clientId == "maas-osac") | .redirectUris[0]' "$work/desired.json")
 for alias in grid-tenant-1-idp grid-tenant-2-idp; do
   probe_url="$issuer/protocol/openid-connect/auth?client_id=maas-osac&response_type=code&redirect_uri=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$first_redirect',safe=''))")&kc_idp_hint=$alias"
-  location=$(curl -sS --cacert "$target_ca" -o /dev/null -D - "$probe_url" | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
-  if [[ $location == "$grid_base/realms/$alias"* ]]; then
+  # The authorize hop goes to the realm's own broker endpoint first; the
+  # broker then redirects to the tenant realm's login page.
+  landed=""
+  for _ in $(seq 1 5); do
+    location=$(curl -sS --cacert "$target_ca" -o /dev/null -D - "$probe_url" | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+    [[ -n $location ]] || break
+    case $location in
+      "$grid_base/realms/$alias"*) landed=$location; break ;;
+    esac
+    probe_url=$location
+  done
+  if [[ -n $landed ]]; then
     report_ok "authorize with kc_idp_hint=$alias redirects to the tenant realm"
   else
-    note_failure "authorize with kc_idp_hint=$alias: got [${location:-no redirect}]"
+    note_failure "authorize with kc_idp_hint=$alias: did not reach $grid_base/realms/$alias (last: ${probe_url})"
   fi
 done
 
