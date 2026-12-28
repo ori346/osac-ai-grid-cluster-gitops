@@ -206,6 +206,10 @@ grep -q -- '-----BEGIN CERTIFICATE-----' "$grid_ca" \
   || die "could not derive the grid Keycloak serving chain; set GRID_CA_FILE to a PEM that verifies $grid_base"
 curl -sS --cacert "$grid_ca" -o /dev/null "$grid_base/realms/grid-tenant-1-idp/.well-known/openid-configuration" \
   || die "grid realm discovery failed with the derived CA; set GRID_CA_FILE to a PEM that verifies $grid_base"
+# Broker flows cross both clusters: authorize on the target, login form on the
+# grid. Flow curls verify with both chains; admin API calls stay per-cluster.
+combined_ca=$work/combined-ca.pem
+cat "$target_ca" "$grid_ca" >"$combined_ca"
 broker_secret_1=$(goc get secret keycloak-secrets -n "$grid_ns" -o jsonpath='{.data.GRID_TENANT_1_BROKER_CLIENT_SECRET}' | base64 -d)
 broker_secret_2=$(goc get secret keycloak-secrets -n "$grid_ns" -o jsonpath='{.data.GRID_TENANT_2_BROKER_CLIENT_SECRET}' | base64 -d)
 [[ -n $broker_secret_1 && -n $broker_secret_2 ]] || die "GRID_TENANT_[12]_BROKER_CLIENT_SECRET missing in $grid_ns/keycloak-secrets"
@@ -570,8 +574,10 @@ for alias in grid-tenant-1-idp grid-tenant-2-idp; do
   # The authorize hop goes to the realm's own broker endpoint first; the
   # broker then redirects to the tenant realm's login page.
   landed=""
+  probe_jar=$work/probe-$alias.jar
+  : >"$probe_jar"
   for _ in $(seq 1 5); do
-    location=$(curl -sS --cacert "$target_ca" -o /dev/null -D - "$probe_url" | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+    location=$(curl -sS --cacert "$combined_ca" -c "$probe_jar" -b "$probe_jar" -o /dev/null -D - "$probe_url" | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
     [[ -n $location ]] || break
     case $location in
       "$grid_base/realms/$alias"*) landed=$location; break ;;
@@ -603,14 +609,14 @@ if [[ -n $smoke_user ]]; then
   RUE=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$first_redirect',safe=''))")
   url="$issuer/protocol/openid-connect/auth?client_id=maas-osac&redirect_uri=$RUE&response_type=code&scope=openid&kc_idp_hint=$tenant"
   for _ in $(seq 1 6); do
-    curl -sS --cacert "$target_ca" -c "$jar" -b "$jar" -D "$work/h" -o "$work/body" "$url"
+    curl -sS --cacert "$combined_ca" -c "$jar" -b "$jar" -D "$work/h" -o "$work/body" "$url"
     grep -q '<form' "$work/body" && break
     url=$(awk 'tolower($1)=="location:"{print $2}' "$work/h" | tr -d '\r')
     [[ -n $url ]] || die "login flow stalled before a form"
   done
   action=$(grep -o 'action="[^"]*"' "$work/body" | head -1 | sed 's/action="//;s/"$//' | sed 's/&amp;/\&/g')
   [[ -n $action ]] || die "no login form action in the flow"
-  st=$(printf %s "$smoke_pw" | curl -sS --cacert "$target_ca" -c "$jar" -b "$jar" -X POST \
+  st=$(printf %s "$smoke_pw" | curl -sS --cacert "$combined_ca" -c "$jar" -b "$jar" -X POST \
     --data-urlencode "username=$smoke_user" --data-urlencode password@- \
     --data-urlencode credentialId= --data-urlencode 'login=Sign In' \
     -D "$work/h" -o /dev/null -w '%{http_code}' "$action")
@@ -620,7 +626,7 @@ if [[ -n $smoke_user ]]; then
   for _ in $(seq 1 10); do
     [[ $loc == "$first_redirect"* ]] && break
     [[ -n $loc ]] || die "broker login stopped before the callback"
-    curl -sS --cacert "$target_ca" -c "$jar" -b "$jar" -D "$work/h" -o /dev/null "$loc"
+    curl -sS --cacert "$combined_ca" -c "$jar" -b "$jar" -D "$work/h" -o /dev/null "$loc"
     loc=$(awk 'tolower($1)=="location:"{print $2}' "$work/h" | tr -d '\r')
   done
   [[ $loc == "$first_redirect"* ]] || die "broker login did not reach the callback (last: ${loc:-none})"
