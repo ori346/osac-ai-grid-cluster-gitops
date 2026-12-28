@@ -299,12 +299,15 @@ What it does, idempotently and rerunning safely:
   ManagedCluster for `openshift-oauth-osac`; the ingress/combined clusters'
   MaaS portals plus the smoke-test localhost callback for `maas-osac`.
 - Secures the broker TLS path: the OSAC Keycloak's `KC_TRUSTSTORE_PATHS`
-  bundle (ConfigMap `ca-bundle`, the OSAC installer's pattern) gains the
-  grid Keycloak's serving chain, so the broker token/userinfo/JWKS calls
-  are certificate-verified. The deployment restarts once for the new
-  truststore; persist the added CA in the `osac-infra` release values
-  before the next `helm upgrade`, or the upgrade reverts it (same drift
-  risk as the `ui.plugins` entry).
+  bundle gains the grid Keycloak's serving chain through the OSAC
+  installer's own extension point, the trust-manager `Bundle` — a Secret
+  labelled `osac.openshift.io/ca-bundle=additional` (`grid-keycloak-ca`
+  in the Keycloak namespace) that trust-manager merges into the mounted
+  `ca-bundle` ConfigMap, so the broker token/userinfo/JWKS calls are
+  certificate-verified. The deployment restarts once for the new
+  truststore. The Secret is ours, not the chart's, so a `helm upgrade`
+  keeps it; writing the ConfigMap directly would be reverted by
+  trust-manager.
 - Adds the target realm's broker endpoints to the grid tenant realms'
   `saas-broker` redirect allow-list: without them brokered login fails
   with `invalid_redirect_uri`.

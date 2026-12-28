@@ -327,9 +327,11 @@ PY
 
 # ------------------------------------------------------------------- trust phase
 # The target Keycloak must verify the grid Keycloak's TLS on broker calls.
-# When the deployment sets KC_TRUSTSTORE_PATHS we append the grid serving chain
-# to that bundle; without a configured truststore outbound HTTPS is not
-# verified and the operator must wire one first.
+# When the deployment sets KC_TRUSTSTORE_PATHS, the grid serving chain reaches
+# it through the OSAC installer's trust-manager Bundle: a Secret labelled
+# osac.openshift.io/ca-bundle=additional is merged into the mounted ca-bundle
+# ConfigMap. Without a configured truststore outbound HTTPS is not verified and
+# the operator must wire one first.
 if [[ $verify_only -eq 0 ]]; then
   trust_paths=$(ooc get deploy "$deploy_name" -n "$ns" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="KC_TRUSTSTORE_PATHS")].value}' 2>/dev/null || true)
   if [[ -z $trust_paths ]]; then
@@ -338,9 +340,28 @@ if [[ $verify_only -eq 0 ]]; then
     log "trust: target truststore at $trust_paths"
     goc get secret router-certs-default -n openshift-ingress -o jsonpath='{.data.tls\.crt}' | base64 -d >"$work/grid-chain.pem"
     goc get secret router-ca -n openshift-ingress-operator -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d >>"$work/grid-chain.pem" || true
-    ooc get cm ca-bundle -n "$ns" -o jsonpath='{.data.bundle\.pem}' >"$work/bundle.pem" 2>/dev/null \
-      || die "ConfigMap ca-bundle missing in $ns: cannot extend the Keycloak truststore"
-    if python3 - "$work/bundle.pem" "$work/grid-chain.pem" <<'PY'
+    # The OSAC installer's trust-manager Bundle (ca-bundle) merges Secrets
+    # labelled osac.openshift.io/ca-bundle=additional into the mounted bundle;
+    # writing the ConfigMap directly would be reverted by trust-manager.
+    ooc get bundle ca-bundle >/dev/null 2>&1 \
+      || die "Bundle ca-bundle not found: no trust-manager extension point for the Keycloak truststore (docs/osac-single-login/README.md)"
+    ca_secret=${OSAC_GRID_CA_SECRET:-grid-keycloak-ca}
+    live_chain=$(ooc get secret "$ca_secret" -n "$ns" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d || true)
+    if [[ -n $live_chain ]] && diff <(printf '%s\n' "$live_chain") "$work/grid-chain.pem" >/dev/null 2>&1; then
+      log "trust: Secret $ca_secret already carries the grid serving chain"
+    else
+      if [[ $dry_run -eq 1 ]]; then
+        plan+=("store the grid serving chain in Secret $ca_secret (label osac.openshift.io/ca-bundle=additional) and restart $deploy_name")
+      else
+        CA=$(cat "$work/grid-chain.pem") NS=$ns NAME=$ca_secret jq -n \
+          '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+            metadata: {name: env.NAME, namespace: env.NS,
+                       labels: {"osac.openshift.io/ca-bundle": "additional"}},
+            data: {"ca.crt": env.CA | @base64}}' | ooc apply -f - >/dev/null
+        log "trust: stored the grid serving chain in $ca_secret; waiting for trust-manager to sync ca-bundle"
+        for _ in $(seq 1 60); do
+          ooc get cm ca-bundle -n "$ns" -o jsonpath='{.data.bundle\.pem}' >"$work/bundle-live.pem" 2>/dev/null || true
+          if python3 - "$work/bundle-live.pem" "$work/grid-chain.pem" <<'PY'
 import sys
 
 bundle = open(sys.argv[1]).read()
@@ -348,31 +369,27 @@ chain = open(sys.argv[2]).read()
 certs = [c for c in chain.split("-----END CERTIFICATE-----") if "BEGIN CERTIFICATE" in c]
 sys.exit(0 if any(cert in bundle for cert in certs) else 1)
 PY
-    then
-      log "trust: grid serving chain already present in ca-bundle"
-    else
-      if [[ $dry_run -eq 1 ]]; then
-        plan+=("append the grid serving chain to ConfigMap ca-bundle and restart $deploy_name")
-      else
-      cat "$work/bundle.pem" "$work/grid-chain.pem" >"$work/bundle-new.pem"
-      BUNDLE=$(cat "$work/bundle-new.pem") NS=$ns jq -n \
-        '{apiVersion: "v1", kind: "ConfigMap",
-          metadata: {name: "ca-bundle", namespace: env.NS},
-          data: {"bundle.pem": env.BUNDLE}}' | ooc apply -f - >/dev/null
-      ooc rollout restart "deploy/$deploy_name" -n "$ns" >/dev/null
-      log "trust: added the grid serving chain to ca-bundle; restarted $deploy_name, waiting for rollout"
-      ooc rollout status "deploy/$deploy_name" -n "$ns" --timeout=300s >/dev/null
-      for _ in $(seq 1 60); do
-        curl -sS --cacert "$target_ca" -o /dev/null "$issuer/.well-known/openid-configuration" && break
-        sleep 5
-      done
-      curl -sS --cacert "$target_ca" -o /dev/null "$issuer/.well-known/openid-configuration" \
-        || die "realm did not come back after the truststore rollout"
-      admin_pass=$(ooc get secret "$admin_secret" -n "$ns" -o jsonpath='{.data.admin-password}' 2>/dev/null | base64 -d || true)
-      [[ -z $admin_pass ]] && admin_pass=$(ooc get secret keycloak-secrets -n "$ns" -o jsonpath='{.data.KC_BOOTSTRAP_ADMIN_PASSWORD}' 2>/dev/null | base64 -d || true)
-      [[ -n $admin_pass ]] || die "cannot re-login after rollout: admin secret changed"
-      admin_login
-      log "trust: realm healthy with the grid CA trusted"
+          then break; fi
+          sleep 5
+        done
+        ooc rollout restart "deploy/$deploy_name" -n "$ns" >/dev/null
+        log "trust: restarting $deploy_name for the new truststore"
+        ooc rollout status "deploy/$deploy_name" -n "$ns" --timeout=300s >/dev/null
+        ok=0
+        for _ in $(seq 1 60); do
+          if curl -sS --cacert "$target_ca" -o /dev/null "$issuer/.well-known/openid-configuration"; then
+            ok=$((ok + 1)); [[ $ok -ge 3 ]] && break
+          else
+            ok=0
+          fi
+          sleep 5
+        done
+        [[ $ok -ge 3 ]] || die "realm did not come back after the truststore rollout"
+        admin_pass=$(ooc get secret "$admin_secret" -n "$ns" -o jsonpath='{.data.admin-password}' 2>/dev/null | base64 -d || true)
+        [[ -z $admin_pass ]] && admin_pass=$(ooc get secret keycloak-secrets -n "$ns" -o jsonpath='{.data.KC_BOOTSTRAP_ADMIN_PASSWORD}' 2>/dev/null | base64 -d || true)
+        [[ -n $admin_pass ]] || die "cannot re-login after rollout: admin secret changed"
+        admin_login
+        log "trust: realm healthy with the grid CA trusted"
       fi
     fi
   fi
