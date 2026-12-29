@@ -14,7 +14,7 @@ spec:
   - name: facebook-opt-125m
     namespace: models-as-a-service
     tokenRateLimits:
-    - limit: 2000
+    - limit: 1000
       window: 1m
   owner:
     groups:
