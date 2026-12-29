@@ -1,0 +1,280 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  annotations:
+    ai-grid.lab/refresh-at: "2026-12-28T16:05:00Z"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"argoproj.io/v1alpha1","kind":"ApplicationSet","metadata":{"annotations":{"argocd.argoproj.io/sync-options":"Prune=false,Delete=false"},"name":"apps","namespace":"openshift-gitops"},"spec":{"generators":[{"git":{"files":[{"path":"apps/*/application.yaml"},{"exclude":true,"path":"apps/ai-grid-usage-logs/application.yaml"},{"exclude":true,"path":"apps/cert-manager/application.yaml"},{"exclude":true,"path":"apps/argo-registration/application.yaml"},{"exclude":true,"path":"apps/external-services/application.yaml"},{"exclude":true,"path":"apps/odf/application.yaml"},{"path":"cluster-config/application.yaml"}],"repoURL":"https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git","revision":"deploy/ai-dev07"}},{"matrix":{"generators":[{"git":{"files":[{"path":"apps/odf/application.yaml"}],"repoURL":"https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git","revision":"deploy/ai-dev07"}},{"clusters":{"selector":{"matchExpressions":[{"key":"openshiftVersion-major-minor","operator":"Exists"}],"matchLabels":{"apps.open-cluster-management.io/cluster-name":"local-cluster"}}}}]}},{"list":{"elements":[{"metadata":{"name":"ai-grid-o11y","namespace":"openshift-gitops"},"spec":{"destination":{"namespace":"open-cluster-management-observability","server":"https://kubernetes.default.svc"},"project":"default","sources":[{"ref":"values","repoURL":"https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git","targetRevision":"deploy/ai-dev07"},{"helm":{"valueFiles":["values.yaml","$values/values/hub/ai-grid-o11y/values.yaml"]},"path":"charts/ai-grid-o11y","repoURL":"https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git","targetRevision":"deploy/ai-dev07"}],"syncPolicy":{"automated":{"prune":true,"selfHeal":true},"retry":{"backoff":{"duration":"30s","factor":2,"maxDuration":"10m"},"limit":10,"refresh":true},"syncOptions":["CreateNamespace=true","SkipDryRunOnMissingResource=true"]}}}]}}],"goTemplate":true,"goTemplateOptions":["missingkey=error"],"syncPolicy":{"applicationsSync":"sync","preserveResourcesOnDeletion":true},"template":{"metadata":{"name":"{{.metadata.name}}","namespace":"{{.metadata.namespace}}"},"spec":{"destination":{"namespace":"{{.spec.destination.namespace}}","server":"{{.spec.destination.server}}"},"project":"{{.spec.project}}"}},"templatePatch":"{{- $spec := .spec }}\n{{- if eq .metadata.name \"odf\" }}\n{{- $params := list (dict \"name\" \"openshift.version\" \"value\" (index .metadata.labels \"openshiftVersion-major-minor\")) }}\n{{- if eq (index .metadata.labels \"ai-grid/odf-operatorgroup\") \"existing\" }}\n{{- $params = append $params (dict \"name\" \"operatorGroup.create\" \"value\" \"false\") }}\n{{- end }}\n{{- $_ := set $spec.source.helm \"parameters\" $params }}\n{{- end }}\nspec: {{ $spec | toJson }}\n"}}
+  creationTimestamp: "2026-12-23T21:30:34Z"
+  generation: 13
+  name: apps
+  namespace: openshift-gitops
+  resourceVersion: "16765446"
+  uid: 8d8a27bc-5dac-404a-b5f8-3955576c9361
+spec:
+  generators:
+  - git:
+      files:
+      - path: apps/*/application.yaml
+      - exclude: true
+        path: apps/ai-grid-usage-logs/application.yaml
+      - exclude: true
+        path: apps/cert-manager/application.yaml
+      - exclude: true
+        path: apps/argo-registration/application.yaml
+      - exclude: true
+        path: apps/external-services/application.yaml
+      - exclude: true
+        path: apps/odf/application.yaml
+      - path: cluster-config/application.yaml
+      repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
+      revision: deploy/ai-dev07-test
+  - matrix:
+      generators:
+      - git:
+          files:
+          - path: apps/odf/application.yaml
+          repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
+          revision: deploy/ai-dev07
+      - clusters:
+          selector:
+            matchExpressions:
+            - key: openshiftVersion-major-minor
+              operator: Exists
+            matchLabels:
+              apps.open-cluster-management.io/cluster-name: local-cluster
+  - list:
+      elements:
+      - metadata:
+          name: ai-grid-o11y
+          namespace: openshift-gitops
+        spec:
+          destination:
+            namespace: open-cluster-management-observability
+            server: https://kubernetes.default.svc
+          project: default
+          sources:
+          - ref: values
+            repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
+            targetRevision: deploy/ai-dev07
+          - helm:
+              valueFiles:
+              - values.yaml
+              - $values/values/hub/ai-grid-o11y/values.yaml
+            path: charts/ai-grid-o11y
+            repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
+            targetRevision: deploy/ai-dev07
+          syncPolicy:
+            automated:
+              prune: true
+              selfHeal: true
+            retry:
+              backoff:
+                duration: 30s
+                factor: 2
+                maxDuration: 10m
+              limit: 10
+              refresh: true
+            syncOptions:
+            - CreateNamespace=true
+            - SkipDryRunOnMissingResource=true
+  goTemplate: true
+  goTemplateOptions:
+  - missingkey=error
+  syncPolicy:
+    applicationsSync: sync
+    preserveResourcesOnDeletion: true
+  template:
+    metadata:
+      name: '{{.metadata.name}}'
+      namespace: '{{.metadata.namespace}}'
+    spec:
+      destination:
+        namespace: '{{.spec.destination.namespace}}'
+        server: '{{.spec.destination.server}}'
+      project: '{{.spec.project}}'
+  templatePatch: |
+    {{- $spec := .spec }}
+    {{- if eq .metadata.name "odf" }}
+    {{- $params := list (dict "name" "openshift.version" "value" (index .metadata.labels "openshiftVersion-major-minor")) }}
+    {{- if eq (index .metadata.labels "ai-grid/odf-operatorgroup") "existing" }}
+    {{- $params = append $params (dict "name" "operatorGroup.create" "value" "false") }}
+    {{- end }}
+    {{- $_ := set $spec.source.helm "parameters" $params }}
+    {{- end }}
+    spec: {{ $spec | toJson }}
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-29T12:48:55Z"
+    message: All applications have been generated successfully
+    reason: ApplicationSetUpToDate
+    status: "False"
+    type: ErrorOccurred
+  - lastTransitionTime: "2026-12-29T12:48:55Z"
+    message: All parameters have been generated successfully
+    reason: ParametersGenerated
+    status: "True"
+    type: ParametersGenerated
+  - lastTransitionTime: "2026-12-29T12:48:55Z"
+    message: All applications have been generated successfully
+    reason: ApplicationSetUpToDate
+    status: "True"
+    type: ResourcesUpToDate
+  health:
+    message: All applications have been generated successfully
+    status: Healthy
+  resources:
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: acm
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: acm-models
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: ai-grid-o11y
+    namespace: openshift-gitops
+    status: OutOfSync
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: ai-grid-policies
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: ai-grid-spokes
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: cluster-config
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: console
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: external-secrets
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: gitops-config
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: grid-bootstrap
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: keycloak
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: limitador-redis
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: maas-db
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: metallb
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: odf
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: osac-federation
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: osac-fulfillment
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: rhoai
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  - group: argoproj.io
+    health:
+      status: Healthy
+    kind: Application
+    name: rhoai-prerequisites
+    namespace: openshift-gitops
+    status: Synced
+    version: v1alpha1
+  resourcesCount: 19
