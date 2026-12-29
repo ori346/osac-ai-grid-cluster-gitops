@@ -9,7 +9,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
-    targetRevision: deploy/ai-dev07-test
+    targetRevision: deploy/fleet/20261229-115939/OSAC-9692
     path: apps/acm-models/hub
   destination:
     server: https://kubernetes.default.svc
