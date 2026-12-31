@@ -8,8 +8,11 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
-    targetRevision: deploy/ai-dev07
+    # Test-branch retarget (never merge to deploy/ai-dev07): keeps this app on
+    # the fork's test branch so the platform-metrics registration in
+    # 13-rhai-metrics-addon-policy.yaml is live-verifiable on ai-dev07.
+    repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
+    targetRevision: deploy/ai-dev07-test
     path: apps/rhoai-prerequisites/hub
   destination:
     server: https://kubernetes.default.svc
