@@ -5,8 +5,9 @@
 # dashboards in redhat-ods-monitoring lack that grant, so the KServe module never reports
 # KserveReady (inference/combined sites, failing ai-grid-ready) and maas-controller's
 # self-deployment reconcile fails (ingress/combined sites).
-# The DSCInitialization's Monitoring CR reconcile is blocked the same way: the rhods operator
-# applies the data-science-collector-monitor ServiceMonitor before the data-science-perses Perses,
+# The DSCInitialization's Monitoring CR reconcile is blocked the same way: the odh-observability
+# controller (redhat-ods-applications) applies the data-science-collector-monitor ServiceMonitor
+# before the data-science-perses Perses,
 # and COO denies the ServiceMonitor write. On a fresh install no Perses instance ever lands, so
 # the chart's wave-0 routing dashboard stays Degraded and the rhoai Application never advances
 # past it (grid-gateway, gateway-hostname policy). Hubs installed before COO 1.5.8 keep a Perses
@@ -97,8 +98,8 @@ spec:
                   # Reconciles the DSCInitialization's Monitoring CR: the collector ServiceMonitor
                   # and the data-science-perses Perses in redhat-ods-monitoring.
                   - kind: ServiceAccount
-                    name: redhat-ods-operator-controller-manager
-                    namespace: redhat-ods-operator
+                    name: odh-observability
+                    namespace: redhat-ods-applications
 ---
 apiVersion: policy.open-cluster-management.io/v1
 kind: PlacementBinding
