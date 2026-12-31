@@ -28,4 +28,18 @@ spec:
               hostname: '{{ $hostnamePrefix }}.{{ "{{" }} (lookup "config.openshift.io/v1" "Ingress" "" "cluster").spec.domain {{ "}}" }}'
             - name: https
               hostname: '{{ $hostnamePrefix }}.{{ "{{" }} (lookup "config.openshift.io/v1" "Ingress" "" "cluster").spec.domain {{ "}}" }}'
+    # The lab's consumer entry: apps/acm-models/maas/routes/10-maas-default-gateway-route.yaml
+    # exposes the gateway through the default router, but its host is hardcoded to the
+    # hub's domain because Argo renders it without cluster access. Patch it here, where
+    # the spoke-side lookup knows the cluster's domain; the models-maas ApplicationSet
+    # ignores spec.host on this Route so selfHeal does not fight the policy.
+    - complianceType: musthave
+      objectDefinition:
+        apiVersion: route.openshift.io/v1
+        kind: Route
+        metadata:
+          name: {{ $gateway.name }}
+          namespace: {{ $gateway.namespace }}
+        spec:
+          host: '{{ $hostnamePrefix }}.{{ "{{" }} (lookup "config.openshift.io/v1" "Ingress" "" "cluster").spec.domain {{ "}}" }}'
 {{- end }}

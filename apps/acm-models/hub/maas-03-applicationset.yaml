@@ -43,6 +43,17 @@ spec:
       destination:
         server: '{{ if eq (index .metadata.labels "local-cluster") "true" }}https://kubernetes.default.svc{{ else }}{{ .server }}{{ end }}'
         namespace: models-as-a-service
+      # The gateway-hostname ConfigurationPolicy (apps/rhoai/gateway-hostname)
+      # patches this Route's host to the site's own domain, which Argo cannot
+      # render: the lab file hardcodes the hub's domain because the repo server
+      # has no cluster access. Argo keeps owning the rest of the Route.
+      ignoreDifferences:
+        - group: route.openshift.io
+          kind: Route
+          name: maas-default-gateway
+          namespace: openshift-ingress
+          jsonPointers:
+            - /spec/host
       syncPolicy:
         automated:
           prune: true
