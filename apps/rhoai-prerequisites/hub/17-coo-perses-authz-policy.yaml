@@ -72,8 +72,10 @@ spec:
                   namespace: redhat-ods-monitoring
                 rules:
                   # Virtual resources: COO's admission policy only runs an authorizer check against them.
+                  # bearertokenfile: the collector ServiceMonitor scrapes with
+                  # spec.endpoints[].bearerTokenFile, which COO validates separately.
                   - apiGroups: [authorization.observability.openshift.io]
-                    resources: [servicemonitors, servicemonitors/crossnamespace, perses, persesdashboards, persesdatasources]
+                    resources: [servicemonitors, servicemonitors/crossnamespace, servicemonitors/bearertokenfile, perses, persesdashboards, persesdatasources]
                     verbs: [create, update, delete]
             - complianceType: mustonlyhave
               objectDefinition:
