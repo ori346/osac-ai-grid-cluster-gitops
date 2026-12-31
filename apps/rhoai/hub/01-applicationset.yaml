@@ -47,8 +47,12 @@ spec:
     spec:
       project: default
       sources:
-        - repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
-          targetRevision: deploy/ai-dev07
+        # Test-branch retarget (never merge to deploy/ai-dev07): the git sources
+        # follow the fork's test branch so the gateway-hostname policy change is
+        # live-verifiable on ai-dev07; the value files it reads are identical
+        # between the two branches, so the retarget deploys exactly that change.
+        - repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
+          targetRevision: deploy/ai-dev07-test
           ref: values
         # Immutable OCI snapshot from the 3.6.0 dev channel.
         - repoURL: oci://ghcr.io/opendatahub-io/odh-gitops/rhai-on-openshift-chart
@@ -148,8 +152,8 @@ spec:
                         cidr: {{ printf "invalid ai-grid/machine-network label %s" . | quote }}
                         {{- end }}
                     {{- end }}
-        - repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
-          targetRevision: deploy/ai-dev07
+        - repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
+          targetRevision: deploy/ai-dev07-test
           path: apps/rhoai/gateway-hostname
           helm:
             releaseName: rhoai-gateway-hostname
@@ -167,16 +171,16 @@ spec:
               - name: role
                 value: '{{ index .metadata.labels "ai-grid/role" }}'
                 forceString: true
-        - repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
-          targetRevision: deploy/ai-dev07
+        - repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
+          targetRevision: deploy/ai-dev07-test
           path: apps/rhoai/portal-auth
           helm:
             releaseName: rhoai-portal-auth
             ignoreMissingValueFiles: true
             valueFiles:
               - '$values/apps/rhoai/portal-auth-{{ .name }}.yaml'
-        - repoURL: https://github.com/RHEcosystemAppEng/osac-ai-grid-cluster-gitops.git
-          targetRevision: deploy/ai-dev07
+        - repoURL: https://github.com/ori346/osac-ai-grid-cluster-gitops.git
+          targetRevision: deploy/ai-dev07-test
           path: apps/rhoai/catalog
           helm:
             releaseName: rhoai-nightly-catalog
