@@ -5,6 +5,13 @@
 # dashboards in redhat-ods-monitoring lack that grant, so the KServe module never reports
 # KserveReady (inference/combined sites, failing ai-grid-ready) and maas-controller's
 # self-deployment reconcile fails (ingress/combined sites).
+# The DSCInitialization's Monitoring CR reconcile is blocked the same way: the rhods operator
+# applies the data-science-collector-monitor ServiceMonitor before the data-science-perses Perses,
+# and COO denies the ServiceMonitor write. On a fresh install no Perses instance ever lands, so
+# the chart's wave-0 routing dashboard stays Degraded and the rhoai Application never advances
+# past it (grid-gateway, gateway-hostname policy). Hubs installed before COO 1.5.8 keep a Perses
+# from their first reconcile and only fail on updates. servicemonitors/crossnamespace matches the
+# same VAP's separate cross-namespace check, kept for ServiceMonitors the reconcile may add later.
 # Retire after RHOAI ships equivalent access. See ../README.md.
 apiVersion: cluster.open-cluster-management.io/v1beta1
 kind: Placement
@@ -65,7 +72,7 @@ spec:
                 rules:
                   # Virtual resources: COO's admission policy only runs an authorizer check against them.
                   - apiGroups: [authorization.observability.openshift.io]
-                    resources: [persesdashboards, persesdatasources]
+                    resources: [servicemonitors, servicemonitors/crossnamespace, perses, persesdashboards, persesdatasources]
                     verbs: [create, update, delete]
             - complianceType: mustonlyhave
               objectDefinition:
@@ -87,6 +94,11 @@ spec:
                   - kind: ServiceAccount
                     name: maas-controller
                     namespace: redhat-ods-applications
+                  # Reconciles the DSCInitialization's Monitoring CR: the collector ServiceMonitor
+                  # and the data-science-perses Perses in redhat-ods-monitoring.
+                  - kind: ServiceAccount
+                    name: redhat-ods-operator-controller-manager
+                    namespace: redhat-ods-operator
 ---
 apiVersion: policy.open-cluster-management.io/v1
 kind: PlacementBinding
